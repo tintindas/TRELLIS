@@ -23,6 +23,7 @@ class TrellisImageTo3DPipeline(Pipeline):
         slat_normalization (dict): The normalization parameters for the structured latent.
         image_cond_model (str): The name of the image conditioning model.
     """
+
     def __init__(
         self,
         models: dict[str, nn.Module] = None,
@@ -50,33 +51,45 @@ class TrellisImageTo3DPipeline(Pipeline):
         Args:
             path (str): The path to the model. Can be either local path or a Hugging Face repository.
         """
-        pipeline = super(TrellisImageTo3DPipeline, TrellisImageTo3DPipeline).from_pretrained(path)
+        pipeline = super(
+            TrellisImageTo3DPipeline, TrellisImageTo3DPipeline
+        ).from_pretrained(path)
         new_pipeline = TrellisImageTo3DPipeline()
         new_pipeline.__dict__ = pipeline.__dict__
         args = pipeline._pretrained_args
 
-        new_pipeline.sparse_structure_sampler = getattr(samplers, args['sparse_structure_sampler']['name'])(**args['sparse_structure_sampler']['args'])
-        new_pipeline.sparse_structure_sampler_params = args['sparse_structure_sampler']['params']
+        new_pipeline.sparse_structure_sampler = getattr(
+            samplers, args["sparse_structure_sampler"]["name"]
+        )(**args["sparse_structure_sampler"]["args"])
+        new_pipeline.sparse_structure_sampler_params = args["sparse_structure_sampler"][
+            "params"
+        ]
 
-        new_pipeline.slat_sampler = getattr(samplers, args['slat_sampler']['name'])(**args['slat_sampler']['args'])
-        new_pipeline.slat_sampler_params = args['slat_sampler']['params']
+        new_pipeline.slat_sampler = getattr(samplers, args["slat_sampler"]["name"])(
+            **args["slat_sampler"]["args"]
+        )
+        new_pipeline.slat_sampler_params = args["slat_sampler"]["params"]
 
-        new_pipeline.slat_normalization = args['slat_normalization']
+        new_pipeline.slat_normalization = args["slat_normalization"]
 
-        new_pipeline._init_image_cond_model(args['image_cond_model'])
+        new_pipeline._init_image_cond_model(args["image_cond_model"])
 
         return new_pipeline
-    
+
     def _init_image_cond_model(self, name: str):
         """
         Initialize the image conditioning model.
         """
-        dinov2_model = torch.hub.load('facebookresearch/dinov2', name, pretrained=True)
+        dinov2_model = torch.hub.load("facebookresearch/dinov2", name, pretrained=True)
         dinov2_model.eval()
-        self.models['image_cond_model'] = dinov2_model
-        transform = transforms.Compose([
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ])
+        self.models["image_cond_model"] = dinov2_model
+        transform = transforms.Compose(
+            [
+                transforms.Normalize(
+                    mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
+                ),
+            ]
+        )
         self.image_cond_model_transform = transform
 
     def preprocess_image(self, input: Image.Image) -> Image.Image:
@@ -85,29 +98,42 @@ class TrellisImageTo3DPipeline(Pipeline):
         """
         # if has alpha channel, use it directly; otherwise, remove background
         has_alpha = False
-        if input.mode == 'RGBA':
+        if input.mode == "RGBA":
             alpha = np.array(input)[:, :, 3]
             if not np.all(alpha == 255):
                 has_alpha = True
         if has_alpha:
             output = input
         else:
-            input = input.convert('RGB')
+            input = input.convert("RGB")
             max_size = max(input.size)
             scale = min(1, 1024 / max_size)
             if scale < 1:
-                input = input.resize((int(input.width * scale), int(input.height * scale)), Image.Resampling.LANCZOS)
-            if getattr(self, 'rembg_session', None) is None:
-                self.rembg_session = rembg.new_session('u2net')
+                input = input.resize(
+                    (int(input.width * scale), int(input.height * scale)),
+                    Image.Resampling.LANCZOS,
+                )
+            if getattr(self, "rembg_session", None) is None:
+                self.rembg_session = rembg.new_session("u2net")
             output = rembg.remove(input, session=self.rembg_session)
         output_np = np.array(output)
         alpha = output_np[:, :, 3]
         bbox = np.argwhere(alpha > 0.8 * 255)
-        bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
+        bbox = (
+            np.min(bbox[:, 1]),
+            np.min(bbox[:, 0]),
+            np.max(bbox[:, 1]),
+            np.max(bbox[:, 0]),
+        )
         center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
         size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])
         size = int(size * 1.2)
-        bbox = center[0] - size // 2, center[1] - size // 2, center[0] + size // 2, center[1] + size // 2
+        bbox = (
+            center[0] - size // 2,
+            center[1] - size // 2,
+            center[0] + size // 2,
+            center[1] + size // 2,
+        )
         output = output.crop(bbox)  # type: ignore
         output = output.resize((518, 518), Image.Resampling.LANCZOS)
         output = np.array(output).astype(np.float32) / 255
@@ -116,7 +142,9 @@ class TrellisImageTo3DPipeline(Pipeline):
         return output
 
     @torch.no_grad()
-    def encode_image(self, image: Union[torch.Tensor, list[Image.Image]]) -> torch.Tensor:
+    def encode_image(
+        self, image: Union[torch.Tensor, list[Image.Image]]
+    ) -> torch.Tensor:
         """
         Encode the image.
 
@@ -129,19 +157,21 @@ class TrellisImageTo3DPipeline(Pipeline):
         if isinstance(image, torch.Tensor):
             assert image.ndim == 4, "Image tensor should be batched (B, C, H, W)"
         elif isinstance(image, list):
-            assert all(isinstance(i, Image.Image) for i in image), "Image list should be list of PIL images"
+            assert all(isinstance(i, Image.Image) for i in image), (
+                "Image list should be list of PIL images"
+            )
             image = [i.resize((518, 518), Image.LANCZOS) for i in image]
-            image = [np.array(i.convert('RGB')).astype(np.float32) / 255 for i in image]
+            image = [np.array(i.convert("RGB")).astype(np.float32) / 255 for i in image]
             image = [torch.from_numpy(i).permute(2, 0, 1).float() for i in image]
             image = torch.stack(image).to(self.device)
         else:
             raise ValueError(f"Unsupported type of image: {type(image)}")
-        
+
         image = self.image_cond_model_transform(image).to(self.device)
-        features = self.models['image_cond_model'](image, is_training=True)['x_prenorm']
+        features = self.models["image_cond_model"](image, is_training=True)["x_prenorm"]
         patchtokens = F.layer_norm(features, features.shape[-1:])
         return patchtokens
-        
+
     def get_cond(self, image: Union[torch.Tensor, list[Image.Image]]) -> dict:
         """
         Get the conditioning information for the model.
@@ -155,8 +185,8 @@ class TrellisImageTo3DPipeline(Pipeline):
         cond = self.encode_image(image)
         neg_cond = torch.zeros_like(cond)
         return {
-            'cond': cond,
-            'neg_cond': neg_cond,
+            "cond": cond,
+            "neg_cond": neg_cond,
         }
 
     def sample_sparse_structure(
@@ -167,35 +197,33 @@ class TrellisImageTo3DPipeline(Pipeline):
     ) -> torch.Tensor:
         """
         Sample sparse structures with the given conditioning.
-        
+
         Args:
             cond (dict): The conditioning information.
             num_samples (int): The number of samples to generate.
             sampler_params (dict): Additional parameters for the sampler.
         """
         # Sample occupancy latent
-        flow_model = self.models['sparse_structure_flow_model']
+        flow_model = self.models["sparse_structure_flow_model"]
         reso = flow_model.resolution
-        noise = torch.randn(num_samples, flow_model.in_channels, reso, reso, reso).to(self.device)
+        noise = torch.randn(num_samples, flow_model.in_channels, reso, reso, reso).to(
+            self.device
+        )
         sampler_params = {**self.sparse_structure_sampler_params, **sampler_params}
         z_s = self.sparse_structure_sampler.sample(
-            flow_model,
-            noise,
-            **cond,
-            **sampler_params,
-            verbose=True
+            flow_model, noise, **cond, **sampler_params, verbose=True
         ).samples
-        
+
         # Decode occupancy latent
-        decoder = self.models['sparse_structure_decoder']
-        coords = torch.argwhere(decoder(z_s)>0)[:, [0, 2, 3, 4]].int()
+        decoder = self.models["sparse_structure_decoder"]
+        coords = torch.argwhere(decoder(z_s) > 0)[:, [0, 2, 3, 4]].int()
 
         return coords
 
     def decode_slat(
         self,
         slat: sp.SparseTensor,
-        formats: List[str] = ['mesh', 'gaussian', 'radiance_field'],
+        formats: List[str] = ["mesh", "gaussian", "radiance_field"],
     ) -> dict:
         """
         Decode the structured latent.
@@ -208,14 +236,14 @@ class TrellisImageTo3DPipeline(Pipeline):
             dict: The decoded structured latent.
         """
         ret = {}
-        if 'mesh' in formats:
-            ret['mesh'] = self.models['slat_decoder_mesh'](slat)
-        if 'gaussian' in formats:
-            ret['gaussian'] = self.models['slat_decoder_gs'](slat)
-        if 'radiance_field' in formats:
-            ret['radiance_field'] = self.models['slat_decoder_rf'](slat)
+        if "mesh" in formats:
+            ret["mesh"] = self.models["slat_decoder_mesh"](slat)
+        if "gaussian" in formats:
+            ret["gaussian"] = self.models["slat_decoder_gs"](slat)
+        if "radiance_field" in formats:
+            ret["radiance_field"] = self.models["slat_decoder_rf"](slat)
         return ret
-    
+
     def sample_slat(
         self,
         cond: dict,
@@ -224,31 +252,27 @@ class TrellisImageTo3DPipeline(Pipeline):
     ) -> sp.SparseTensor:
         """
         Sample structured latent with the given conditioning.
-        
+
         Args:
             cond (dict): The conditioning information.
             coords (torch.Tensor): The coordinates of the sparse structure.
             sampler_params (dict): Additional parameters for the sampler.
         """
         # Sample structured latent
-        flow_model = self.models['slat_flow_model']
+        flow_model = self.models["slat_flow_model"]
         noise = sp.SparseTensor(
             feats=torch.randn(coords.shape[0], flow_model.in_channels).to(self.device),
             coords=coords,
         )
         sampler_params = {**self.slat_sampler_params, **sampler_params}
         slat = self.slat_sampler.sample(
-            flow_model,
-            noise,
-            **cond,
-            **sampler_params,
-            verbose=True
+            flow_model, noise, **cond, **sampler_params, verbose=True
         ).samples
 
-        std = torch.tensor(self.slat_normalization['std'])[None].to(slat.device)
-        mean = torch.tensor(self.slat_normalization['mean'])[None].to(slat.device)
+        std = torch.tensor(self.slat_normalization["std"])[None].to(slat.device)
+        mean = torch.tensor(self.slat_normalization["mean"])[None].to(slat.device)
         slat = slat * std + mean
-        
+
         return slat
 
     @torch.no_grad()
@@ -259,7 +283,7 @@ class TrellisImageTo3DPipeline(Pipeline):
         seed: int = 42,
         sparse_structure_sampler_params: dict = {},
         slat_sampler_params: dict = {},
-        formats: List[str] = ['mesh', 'gaussian', 'radiance_field'],
+        formats: List[str] = ["mesh", "gaussian", "radiance_field"],
         preprocess_image: bool = True,
     ) -> dict:
         """
@@ -278,7 +302,9 @@ class TrellisImageTo3DPipeline(Pipeline):
             image = self.preprocess_image(image)
         cond = self.get_cond([image])
         torch.manual_seed(seed)
-        coords = self.sample_sparse_structure(cond, num_samples, sparse_structure_sampler_params)
+        coords = self.sample_sparse_structure(
+            cond, num_samples, sparse_structure_sampler_params
+        )
         slat = self.sample_slat(cond, coords, slat_sampler_params)
         return self.decode_slat(slat, formats)
 
@@ -288,56 +314,80 @@ class TrellisImageTo3DPipeline(Pipeline):
         sampler_name: str,
         num_images: int,
         num_steps: int,
-        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
+        mode: Literal["stochastic", "multidiffusion"] = "stochastic",
     ):
         """
         Inject a sampler with multiple images as condition.
-        
+
         Args:
             sampler_name (str): The name of the sampler to inject.
             num_images (int): The number of images to condition on.
             num_steps (int): The number of steps to run the sampler for.
         """
         sampler = getattr(self, sampler_name)
-        setattr(sampler, f'_old_inference_model', sampler._inference_model)
+        setattr(sampler, f"_old_inference_model", sampler._inference_model)
 
-        if mode == 'stochastic':
+        if mode == "stochastic":
             if num_images > num_steps:
-                print(f"\033[93mWarning: number of conditioning images is greater than number of steps for {sampler_name}. "
-                    "This may lead to performance degradation.\033[0m")
+                print(
+                    f"\033[93mWarning: number of conditioning images is greater than number of steps for {sampler_name}. "
+                    "This may lead to performance degradation.\033[0m"
+                )
 
             cond_indices = (np.arange(num_steps) % num_images).tolist()
+
             def _new_inference_model(self, model, x_t, t, cond, **kwargs):
                 cond_idx = cond_indices.pop(0)
-                cond_i = cond[cond_idx:cond_idx+1]
+                cond_i = cond[cond_idx : cond_idx + 1]
                 return self._old_inference_model(model, x_t, t, cond=cond_i, **kwargs)
-        
-        elif mode =='multidiffusion':
+
+        elif mode == "multidiffusion":
             from .samplers import FlowEulerSampler
-            def _new_inference_model(self, model, x_t, t, cond, neg_cond, cfg_strength, cfg_interval, **kwargs):
+
+            def _new_inference_model(
+                self,
+                model,
+                x_t,
+                t,
+                cond,
+                neg_cond,
+                cfg_strength,
+                cfg_interval,
+                **kwargs,
+            ):
                 if cfg_interval[0] <= t <= cfg_interval[1]:
                     preds = []
                     for i in range(len(cond)):
-                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
+                        preds.append(
+                            FlowEulerSampler._inference_model(
+                                self, model, x_t, t, cond[i : i + 1], **kwargs
+                            )
+                        )
                     pred = sum(preds) / len(preds)
-                    neg_pred = FlowEulerSampler._inference_model(self, model, x_t, t, neg_cond, **kwargs)
+                    neg_pred = FlowEulerSampler._inference_model(
+                        self, model, x_t, t, neg_cond, **kwargs
+                    )
                     return (1 + cfg_strength) * pred - cfg_strength * neg_pred
                 else:
                     preds = []
                     for i in range(len(cond)):
-                        preds.append(FlowEulerSampler._inference_model(self, model, x_t, t, cond[i:i+1], **kwargs))
+                        preds.append(
+                            FlowEulerSampler._inference_model(
+                                self, model, x_t, t, cond[i : i + 1], **kwargs
+                            )
+                        )
                     pred = sum(preds) / len(preds)
                     return pred
-            
+
         else:
             raise ValueError(f"Unsupported mode: {mode}")
-            
+
         sampler._inference_model = _new_inference_model.__get__(sampler, type(sampler))
 
         yield
 
         sampler._inference_model = sampler._old_inference_model
-        delattr(sampler, f'_old_inference_model')
+        delattr(sampler, f"_old_inference_model")
 
     @torch.no_grad()
     def run_multi_image(
@@ -347,9 +397,9 @@ class TrellisImageTo3DPipeline(Pipeline):
         seed: int = 42,
         sparse_structure_sampler_params: dict = {},
         slat_sampler_params: dict = {},
-        formats: List[str] = ['mesh', 'gaussian', 'radiance_field'],
+        formats: List[str] = ["mesh", "gaussian", "radiance_field"],
         preprocess_image: bool = True,
-        mode: Literal['stochastic', 'multidiffusion'] = 'stochastic',
+        mode: Literal["stochastic", "multidiffusion"] = "stochastic",
     ) -> dict:
         """
         Run the pipeline with multiple images as condition
@@ -364,12 +414,205 @@ class TrellisImageTo3DPipeline(Pipeline):
         if preprocess_image:
             images = [self.preprocess_image(image) for image in images]
         cond = self.get_cond(images)
-        cond['neg_cond'] = cond['neg_cond'][:1]
+        cond["neg_cond"] = cond["neg_cond"][:1]
         torch.manual_seed(seed)
-        ss_steps = {**self.sparse_structure_sampler_params, **sparse_structure_sampler_params}.get('steps')
-        with self.inject_sampler_multi_image('sparse_structure_sampler', len(images), ss_steps, mode=mode):
-            coords = self.sample_sparse_structure(cond, num_samples, sparse_structure_sampler_params)
-        slat_steps = {**self.slat_sampler_params, **slat_sampler_params}.get('steps')
-        with self.inject_sampler_multi_image('slat_sampler', len(images), slat_steps, mode=mode):
+        ss_steps = {
+            **self.sparse_structure_sampler_params,
+            **sparse_structure_sampler_params,
+        }.get("steps")
+        with self.inject_sampler_multi_image(
+            "sparse_structure_sampler", len(images), ss_steps, mode=mode
+        ):
+            coords = self.sample_sparse_structure(
+                cond, num_samples, sparse_structure_sampler_params
+            )
+        slat_steps = {**self.slat_sampler_params, **slat_sampler_params}.get("steps")
+        with self.inject_sampler_multi_image(
+            "slat_sampler", len(images), slat_steps, mode=mode
+        ):
             slat = self.sample_slat(cond, coords, slat_sampler_params)
+        return self.decode_slat(slat, formats)
+
+    @torch.no_grad()
+    def run_image_with_renders(
+        self,
+        real_image: Image.Image,
+        render_images: List[Image.Image],
+        num_samples: int = 1,
+        seed: int = 42,
+        sparse_structure_sampler_params: dict = {},
+        slat_sampler_params: dict = {},
+        formats: List[str] = ["mesh", "gaussian", "radiance_field"],
+        preprocess_image: bool = True,
+        mode: Literal["stochastic", "multidiffusion"] = "stochastic",
+    ) -> dict:
+        """
+        Run the pipeline using a real image and auxiliary render images.
+        The sparse structure is conditioned on all images (real + renders),
+        while the SLAT stage is conditioned only on the real image.
+
+        Args:
+            real_image (Image.Image): The real image.
+            render_images (List[Image.Image]): Auxiliary renders / views.
+            num_samples (int): Number of samples to generate.
+            seed (int): Random seed.
+            sparse_structure_sampler_params (dict): Extra params for sparse-structure sampler.
+            slat_sampler_params (dict): Extra params for SLAT sampler.
+            formats (List[str]): Decoding targets ('mesh', 'gaussian', 'radiance_field').
+            preprocess_image (bool): Whether to preprocess inputs first.
+            mode (Literal['stochastic','multidiffusion']): Multi-image fusion mode for the
+                sparse-structure sampler only.
+
+        Returns:
+            dict: Decoded outputs keyed by each requested format.
+        """
+        # --- Preprocess ---
+        if preprocess_image:
+            real_proc = self.preprocess_image(real_image)
+            renders_proc = [self.preprocess_image(img) for img in render_images]
+        else:
+            real_proc = real_image
+            renders_proc = render_images
+
+        # --- Build conditions ---
+        # For sparse structure: use all images
+        all_images = [real_proc] + list(renders_proc)
+        cond_sparse = self.get_cond(all_images)
+        cond_sparse["neg_cond"] = cond_sparse["neg_cond"][
+            :1
+        ]  # keep a single negative cond
+
+        # For SLAT: use only the real image
+        cond_real = self.get_cond([real_proc])
+        cond_real["neg_cond"] = cond_real["neg_cond"][:1]
+
+        # --- Sample ---
+        torch.manual_seed(seed)
+
+        # Sparse structure with multi-image injection
+        ss_steps = {
+            **self.sparse_structure_sampler_params,
+            **sparse_structure_sampler_params,
+        }.get("steps")
+        with self.inject_sampler_multi_image(
+            "sparse_structure_sampler", len(all_images), ss_steps, mode=mode
+        ):
+            coords = self.sample_sparse_structure(
+                cond_sparse, num_samples, sparse_structure_sampler_params
+            )
+
+        # SLAT with only the real image (no multi-image injection needed)
+        slat = self.sample_slat(cond_real, coords, slat_sampler_params)
+
+        # --- Decode ---
+        return self.decode_slat(slat, formats)
+
+    def _global_mean_pool_tokens(self, tokens: torch.Tensor) -> torch.Tensor:
+        """
+        tokens: [B, T, C]  -> returns [B, C]
+        Mean-pools over token dimension T.
+        """
+        return tokens.mean(dim=1)
+
+    def _ensure_gate(self, C: int, D: int = 128):
+        if not hasattr(self, "_gate_align"):
+            # import only once
+            from .your_gate_module import (
+                GateAlign,
+            )  # adjust path to where GateAlign lives
+
+            self._gate_align.load_state_dict(
+                torch.load("gate_weights.pth", map_location=self.device)
+            )
+            self._gate_align = GateAlign(C=C, D=D).to(self.device)
+
+    @torch.no_grad()
+    def run_image_with_renders_gated(
+        self,
+        real_image: Image.Image,
+        render_images: list[Image.Image],
+        num_samples: int = 1,
+        seed: int = 42,
+        sparse_structure_sampler_params: dict = {},
+        slat_sampler_params: dict = {},
+        formats: list[str] = ["mesh", "gaussian", "radiance_field"],
+        preprocess_image: bool = True,
+        mode: Literal["stochastic", "multidiffusion"] = "stochastic",
+        gate_D: int = 128,  # dimension inside GateAlign
+    ):
+        """
+        Gate the real photo and multiple renders to form the conditioning for the sparse-structure sampler.
+        SLAT still conditions only on the real photo.
+        """
+
+        # --- Preprocess ---
+        if preprocess_image:
+            real_proc = self.preprocess_image(real_image)
+            renders_proc = [self.preprocess_image(img) for img in render_images]
+        else:
+            real_proc = real_image
+            renders_proc = render_images
+
+        # --- Encode to patch tokens ---
+        # real_tokens: [1, T, C]
+        real_tokens = self.encode_image([real_proc])  # [B=1, T, C]
+        # render_tokens: [V, T, C]
+        render_tokens = self.encode_image(renders_proc)  # [B=V, T, C]
+
+        # --- Global pooled features for GateAlign ---
+        fx = self._global_mean_pool_tokens(real_tokens)  # [1, C]
+        fr = self._global_mean_pool_tokens(render_tokens).unsqueeze(0)  # [1, V, C]
+
+        # --- Gate ---
+        C = fx.shape[-1]
+        self._ensure_gate(C, D=gate_D)
+        zx, zr, w = self._gate_align(fx, fr)  # zx:[1,D], zr:[1,D], w:[1,V]
+
+        # --- Use w to fuse render token sequences (keep tokens, not just globals) ---
+        # render_tokens: [V, T, C] ; w: [1, V] -> [V] to broadcast
+        wv = w[0]  # [V]
+        # Weighted sum across V to get a single render token sequence [T, C]
+        render_tokens_weighted = (render_tokens * wv[:, None, None]).sum(
+            dim=0
+        )  # [T, C]
+
+        # --- Build cond for sparse structure: two "views": real + gated-renders ---
+        # Shape samplers expect is a batch of token sequences: [N_views, T, C]
+        cond_sparse_tokens = torch.stack(
+            [real_tokens[0], render_tokens_weighted], dim=0
+        )  # [2, T, C]
+
+        # Neg cond: keep one dummy (shape follows your existing code)
+        neg_cond_sparse = torch.zeros_like(cond_sparse_tokens[:1])
+
+        cond_sparse = {
+            "cond": cond_sparse_tokens,
+            "neg_cond": neg_cond_sparse,
+        }
+
+        # --- SLAT: only the real image, as before ---
+        cond_real = {
+            "cond": real_tokens,  # [1, T, C]
+            "neg_cond": torch.zeros_like(real_tokens[:1]),
+        }
+
+        # --- Sample ---
+        torch.manual_seed(seed)
+
+        # Sparse structure: inject multi-image fusion over the 2 "views" we built
+        ss_steps = {
+            **self.sparse_structure_sampler_params,
+            **sparse_structure_sampler_params,
+        }.get("steps")
+        with self.inject_sampler_multi_image(
+            "sparse_structure_sampler", num_images=2, num_steps=ss_steps, mode=mode
+        ):
+            coords = self.sample_sparse_structure(
+                cond_sparse, num_samples, sparse_structure_sampler_params
+            )
+
+        # SLAT (no multi-image injection; only real cond)
+        slat = self.sample_slat(cond_real, coords, slat_sampler_params)
+
+        # --- Decode ---
         return self.decode_slat(slat, formats)
