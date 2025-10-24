@@ -1,6 +1,6 @@
 import os
 
-# os.environ['ATTN_BACKEND'] = 'xformers'   # Optional: 'flash-attn' (default) or 'xformers'
+os.environ['ATTN_BACKEND'] = 'xformers'   # Optional: 'flash-attn' (default) or 'xformers'
 os.environ["SPCONV_ALGO"] = "native"  # 'native' avoids benchmarking delay
 
 import glob
@@ -8,14 +8,14 @@ import numpy as np
 import imageio
 from PIL import Image
 from trellis.pipelines import TrellisImageTo3DPipeline
-from trellis.utils import render_utils
+from trellis.utils import render_utils, postprocessing_utils
 
 # =========================
 # CONFIG (constants only)
 # =========================
-IMAGES_DIR = "assets/photos"  # where your real photos live
-RENDERS_ROOT = "assets/renders"  # each photo's renders in RENDERS_ROOT/<photo_stem>/
-OUTPUT_DIR = "outputs/batch"  # outputs go here
+IMAGES_DIR = "assets/custom_all"  # where your real photos live
+RENDERS_ROOT = "assets/generated_views"  # each photo's renders in RENDERS_ROOT/<photo_stem>/
+OUTPUT_DIR = "outputs/attn_sampler"  # outputs go here
 SEED = 1
 
 # Sampler params
@@ -25,10 +25,10 @@ SLAT_STEPS = 12
 SLAT_CFG = 3.0
 
 # Choose runner
+USE_ATTN  = True
 USE_GATED = False  # set True if your pipeline has run_image_with_renders_gated
-GATE_WEIGHTS_PATH = (
-    None  # optional: if your pipeline lazily loads gate weights in _ensure_gate
-)
+USE_WEIGHTED_SPARSE = True
+GATE_WEIGHTS_PATH = "alignment_modules/gatealign_tau0.15_lr0.001.pth"
 
 # Render a preview video?
 WRITE_VIDEO = False
@@ -38,6 +38,13 @@ VIDEO_FPS = 30
 SAVE_MESH = True
 SAVE_GAUSSIANS = False  # set True to save gaussian clouds
 
+# Attn-align config (only used if USE_ATTN=True)
+ATTN_D = 128
+ATTN_HEADS = 2
+ATTN_TAU = 1.0
+ATTN_DROPOUT = 0.0
+ATTN_MODE = "multidiffusion"  # recommended for weighted view fusion
+ATTN_WEIGHTS_PATH = "alignment_modules/attn_tokens_heads2_tau0.15.pth"  # <<< NEW (optional)
 
 # =========================
 # Helpers
@@ -92,9 +99,9 @@ photo_paths = list_image_files(IMAGES_DIR)
 if len(photo_paths) == 0:
     raise RuntimeError(f"No images found in {IMAGES_DIR}")
 
-for photo_path in photo_paths:
+for i, photo_path in enumerate(photo_paths):
     stem = os.path.splitext(os.path.basename(photo_path))[0]
-    print(f"\n=== Processing: {stem} ===")
+    print(f"\n=== {i+1} Processing: {stem} ===")
 
     # 1) Real photo
     real_image = load_single_image(photo_path)
@@ -109,20 +116,73 @@ for photo_path in photo_paths:
 
     # 3) Run pipeline
     try:
-        if USE_GATED:
-            outputs = pipeline.run_image_with_renders_gated(
-                real_image=real_image,
-                render_images=render_images,
-                seed=SEED,
-                sparse_structure_sampler_params={
-                    "steps": SPARSE_STEPS,
-                    "cfg_strength": SPARSE_CFG,
-                },
-                slat_sampler_params={"steps": SLAT_STEPS, "cfg_strength": SLAT_CFG},
-                preprocess_image=True,
-                mode="stochastic",  # or "multidiffusion"
-                # gate_D=128,  # if you want to override the GateAlign hidden dim
-            )
+        if USE_ATTN:
+            if USE_WEIGHTED_SPARSE:
+                print("USING WEIGHTED SPARSE")
+                outputs = pipeline.run_image_with_renders_attn_weighted(
+                    real_image=real_image,
+                    render_images=render_images,
+                    seed=SEED,
+                    sparse_structure_sampler_params={
+                        "steps": SPARSE_STEPS,
+                        "cfg_strength": SPARSE_CFG,
+                    },
+                    slat_sampler_params={"steps": SLAT_STEPS, "cfg_strength": SLAT_CFG},
+                    preprocess_image=True,
+                    mode=ATTN_MODE,  # typically "multidiffusion"
+                    attn_D=ATTN_D,
+                    attn_heads=ATTN_HEADS,
+                    attn_tau=ATTN_TAU,
+                    attn_dropout=ATTN_DROPOUT,
+                )
+            else:
+                # NEW: attention-aligned path
+                print("USING ATTN")
+                outputs = pipeline.run_image_with_renders_attn(
+                    real_image=real_image,
+                    render_images=render_images,
+                    seed=SEED,
+                    sparse_structure_sampler_params={
+                        "steps": SPARSE_STEPS,
+                        "cfg_strength": SPARSE_CFG,
+                    },
+                    slat_sampler_params={"steps": SLAT_STEPS, "cfg_strength": SLAT_CFG},
+                    preprocess_image=True,
+                    mode=ATTN_MODE,  # typically "multidiffusion"
+                    attn_D=ATTN_D,
+                    attn_heads=ATTN_HEADS,
+                    attn_tau=ATTN_TAU,
+                    attn_dropout=ATTN_DROPOUT,
+                )
+        elif USE_GATED:
+            if USE_WEIGHTED_SPARSE:
+                outputs = pipeline.run_image_with_renders_gated_weighted(
+                    real_image=real_image,
+                    render_images=render_images,
+                    seed=SEED,
+                    sparse_structure_sampler_params={
+                        "steps": SPARSE_STEPS,
+                        "cfg_strength": SPARSE_CFG,
+                    },
+                    slat_sampler_params={"steps": SLAT_STEPS, "cfg_strength": SLAT_CFG},
+                    preprocess_image=True,
+                    mode="multidiffusion",  # weighted blending shines here
+                    gate_D=128,
+                )
+            else:
+                outputs = pipeline.run_image_with_renders_gated(
+                    real_image=real_image,
+                    render_images=render_images,
+                    seed=SEED,
+                    sparse_structure_sampler_params={
+                        "steps": SPARSE_STEPS,
+                        "cfg_strength": SPARSE_CFG,
+                    },
+                    slat_sampler_params={"steps": SLAT_STEPS, "cfg_strength": SLAT_CFG},
+                    preprocess_image=True,
+                    mode="stochastic",  # or "multidiffusion"
+                    # gate_D=128,  # if you want to override the GateAlign hidden dim
+                )
         else:
             outputs = pipeline.run_image_with_renders(
                 real_image=real_image,
@@ -146,12 +206,18 @@ for photo_path in photo_paths:
 
     # Save mesh
     if SAVE_MESH and "mesh" in outputs and len(outputs["mesh"]) > 0:
-        mesh_path = os.path.join(out_dir, "mesh.obj")
         try:
-            render_utils.save_mesh(outputs["mesh"][0], mesh_path)
-            print(f"[ok] mesh -> {mesh_path}")
+            glb = postprocessing_utils.to_glb(
+                outputs["gaussian"][0],
+                outputs["mesh"][0],
+                simplify=0.95,         # ratio of triangles to remove during simplification
+                texture_size=1024,     # resolution of baked texture map
+            )
+            glb_path = os.path.join(out_dir, f"{stem}.glb")
+            glb.export(glb_path)
+            print(f"[ok] GLB saved -> {glb_path}")
         except Exception as e:
-            print(f"[warn] failed to save mesh for {stem}: {e}")
+            print(f"[warn] failed to export GLB for {stem}: {e}")
 
     # Save gaussians
     if SAVE_GAUSSIANS and "gaussian" in outputs and len(outputs["gaussian"]) > 0:
